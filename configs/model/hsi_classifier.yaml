@@ -20,7 +20,10 @@ trainer:
       save_dir: logs
       entity: k298976-unicamp
       project: hypersynth
+      # adding the run name manually will override the automatic naming
+      # name: densenet201_hsi_classifier
       log_model: false
+      notes: "Write something interesting about this experiment here."
 
   # Callbacks https://lightning.ai/docs/pytorch/latest/extensions/callbacks.html
   callbacks:
