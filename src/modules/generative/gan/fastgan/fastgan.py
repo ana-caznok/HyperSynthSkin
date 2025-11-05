@@ -328,15 +328,22 @@ class FastGANModule(pl.LightningModule):
         self.log("train/g_loss", err_g, on_step=True, on_epoch=False)
 
     def on_train_batch_end(self, outputs, batch, batch_idx):
-        batch_size = len(batch) if not isinstance(batch, dict) else len(batch["hsi"])
+        if isinstance(batch, dict):
+            real_image, _, _ = self.process_batch(batch, "hsi")
+            batch_size = real_image.size(0)
+            current_step = self.global_step // 2
+        else:
+            batch_size = len(batch[0])
+            current_step = (self.global_step + 1) // batch_size
+
         backup_para = copy_G_params(self.netG)
         load_params(self.netG, self.avg_param_G)
         self.netG.eval()
 
-        if ((self.global_step + 1) // batch_size) % self.hparams.val_check_interval == 0:
+        if current_step % self.hparams.val_check_interval == 0:
             self._run_validation()
 
-        if ((self.global_step + 1) // batch_size) % self.hparams.log_images_on_step_n == 0:
+        if current_step % self.hparams.log_images_on_step_n == 0:
             # Store fixed conditioning on first log
             if self.hparams.use_spade and self.fixed_conditioning is None:
                 seg = self.get_conditioning(batch)
