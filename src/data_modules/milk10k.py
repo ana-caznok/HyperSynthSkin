@@ -3,10 +3,10 @@ from typing import Optional
 
 import numpy as np
 import torch
-import pytorch_lightning as pl
 from torch.utils.data import DataLoader, SubsetRandomSampler
+import pytorch_lightning as pl
 
-from src.samplers.infinite import InfiniteSamplerWrapper
+from src.samplers.balanced_batch_sampler import BalancedBatchSampler
 
 if __name__ == "__main__":
     import pyrootutils
@@ -16,33 +16,37 @@ if __name__ == "__main__":
     )
 
 
+from src.data_modules.datasets.task_config import TaskConfig
+from src.samplers.infinite import InfiniteBalancedBatchSampler, InfiniteSamplerWrapper
+from src.samplers.finite import FiniteSampler
 from src.data_modules.base import BaseDataModule
 from src.data_modules.datasets.milk10k_dataset import (
+    MILK10K_TASK_CONFIGS,
     MILK10kDataset,
-    MILK10kTask,
 )
 
 
-class MILK10kDataModule(BaseDataModule):
+class MILK10kDataModule(BaseDataModule, pl.LightningDataModule):
     def __init__(
         self,
-        task: str | MILK10kTask,
+        task: str | TaskConfig | dict,
         train_val_test_split: tuple[int, int, int] | tuple[float, float, float],
         batch_size: int,
         num_workers: int = 8,
         pin_memory: bool = False,
         data_dir: str = "data/MILK10k",
-        transforms: Optional[dict] = None,
-        allowed_labels: Optional[list[int | str]] = None,
+        transforms: dict | None = None,
+        allowed_labels: list[int | str] | None = None,
         image_size: int = 224,
-        global_max: Optional[float | list[float]] = None,
-        global_min: Optional[float | list[float]] = None,
-        google_drive_id: Optional[str] = "183BASdfQ55TgtRFSdfQ6k3qaSeeNOMp1",
+        global_max: float | list[float] | None = None,
+        global_min: float | list[float] | None = None,
+        google_drive_id: str | None = "183BASdfQ55TgtRFSdfQ6k3qaSeeNOMp1",
         infinite_train: bool = False,
-        sample_size: Optional[int] = None,
+        sample_size: int | None = None,
         range_mode: str = '-1_1',
         normalize_mask_tanh: bool = False,
-        images_only: bool = False,
+        pred_num_samples: int | None = None,
+        dermoscopic_only: bool = False,
         **kwargs,
     ):
         super().__init__(
@@ -57,26 +61,40 @@ class MILK10kDataModule(BaseDataModule):
             range_mode = range_mode,
             normalize_mask_tanh=normalize_mask_tanh,
         )
-        self.save_hyperparameters(
-            {
-                "data_dir": data_dir,
-                "task": task,
-                "batch_size": batch_size,
-                "num_workers": num_workers,
-                "pin_memory": pin_memory,
-                "allowed_labels": allowed_labels,
-                "infinite_train": infinite_train,
-                "sample_size": sample_size,
-                "images_only": images_only,
-            }
-        )
 
+        # Normalize dict -> TaskConfig, accept str keys (case-insensitive) or TaskConfig
+        if isinstance(task, dict):
+            task = TaskConfig(**task)
+
+        if isinstance(task, str):
+            task = task.lower()
+            if task not in MILK10K_TASK_CONFIGS:
+                raise ValueError(
+                    f"Unknown task: {task}. "
+                    f"Available: {list(MILK10K_TASK_CONFIGS.keys())}"
+                )
+            self.task_config = MILK10K_TASK_CONFIGS[task]
+        elif isinstance(task, TaskConfig):
+            self.task_config = task
+        else:
+            raise TypeError("task must be a str, dict, or TaskConfig")
+
+        self.save_hyperparameters({
+            "task": task,
+            "batch_size": batch_size,
+            "num_workers": num_workers,
+            "pin_memory": pin_memory,
+            "infinite_train": infinite_train,
+            "sample_size": sample_size,
+            "pred_num_samples": pred_num_samples,
+            "dermoscopic_only": dermoscopic_only,
+            "data_dir": data_dir,
+            "allowed_labels": allowed_labels,
+        })
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.pin_memory = pin_memory
 
-        if isinstance(task, str):
-            self.hparams.task = MILK10kTask[task.upper()]
 
         # Initialize dataset attributes
         self.data_train = None
@@ -91,8 +109,8 @@ class MILK10kDataModule(BaseDataModule):
         self.full_dataset = MILK10kDataset(
             root_dir=self.hparams.data_dir,
             task=self.hparams.task,
-            images_only=self.hparams.images_only,
-            transform=self.transforms_test
+            transform=self.transforms_test,
+            dermoscopic_only=self.hparams.dermoscopic_only,
         )
         self.ensure_splits_exist()
 
@@ -103,18 +121,13 @@ class MILK10kDataModule(BaseDataModule):
 
         indices = np.arange(len(self.full_dataset))
 
-        if self.hparams.task == MILK10kTask.MULTILABEL or \
-            self.hparams.task == MILK10kTask.SEGMENTATION or \
-            self.hparams.task == MILK10kTask.GENERATION:
+        if not self.task_config.binary_classification:
             # For multilabel, use first positive class index for stratification
             label_matrix = self.full_dataset.data[self.full_dataset.class_codes].values
             labels = np.argmax(label_matrix, axis=1)
-        elif self.hparams.task == MILK10kTask.MELANOMA_VS_NEVUS or \
-            self.hparams.task == MILK10kTask.GENERATION_MELANOMA_VS_NEVUS:
+        else:
             # For binary: melanoma=0, nevus=1
             labels = self.full_dataset.data["NV"].to_numpy()
-        else:
-            raise ValueError(f"Unknown task: {self.hparams.task}")
 
         return indices, labels
 
@@ -129,7 +142,7 @@ class MILK10kDataModule(BaseDataModule):
                 root_dir=self.hparams.data_dir,
                 task=self.hparams.task,
                 transform=self.transforms_train,
-                images_only=self.hparams.images_only,
+                dermoscopic_only=self.hparams.dermoscopic_only,
             )
             self.data_train = torch.utils.data.Subset(
                 self.data_train, self.train_indices
@@ -140,7 +153,7 @@ class MILK10kDataModule(BaseDataModule):
                     root_dir=self.hparams.data_dir,
                     task=self.hparams.task,
                     transform=self.transforms_val,
-                    images_only=self.hparams.images_only,
+                    dermoscopic_only=self.hparams.dermoscopic_only,
                 )
                 self.data_val = torch.utils.data.Subset(
                     self.data_val, self.val_indices
@@ -150,7 +163,7 @@ class MILK10kDataModule(BaseDataModule):
                 root_dir=self.hparams.data_dir,
                 task=self.hparams.task,
                 transform=self.transforms_test,
-                images_only=self.hparams.images_only,
+                dermoscopic_only=self.hparams.dermoscopic_only,
             )
             self.data_test = torch.utils.data.Subset(
                 self.data_test, self.test_indices
@@ -159,7 +172,7 @@ class MILK10kDataModule(BaseDataModule):
             # Apply filtering if specified
             self.full_indices = np.arange(len(self.full_dataset))
             if self.hparams.allowed_labels is not None:
-                if self.hparams.task == MILK10kTask.MULTILABEL:
+                if not self.task_config.binary_classification:
                     label_matrix = self.full_dataset.data[self.full_dataset.class_codes].values
                     labels = np.argmax(label_matrix, axis=1)
                 else:
@@ -172,19 +185,47 @@ class MILK10kDataModule(BaseDataModule):
 
     def train_dataloader(self):
         sampler = None
+        labels = None
+        if isinstance(self.data_train, torch.utils.data.ConcatDataset):
+            # Extract labels from concatenated datasets
+            labels = []
+            for dataset in self.data_train.datasets:
+                if isinstance(dataset, torch.utils.data.Subset):
+                    labels.extend([dataset.dataset.labels[i] for i in dataset.indices])
+                else:
+                    labels.extend(dataset.labels)
+            labels = np.array(labels)
+        else:
+            labels = self.data_train.dataset.labels
+
         if self.hparams.infinite_train:
-            if self.hparams.sample_size and self.hparams.sample_size > 0 and \
-                self.hparams.sample_size < len(self.data_train):
-                sampler = InfiniteSamplerWrapper(SubsetRandomSampler(torch.arange(self.hparams.sample_size)))
-            else:
-                sampler = InfiniteSamplerWrapper(self.data_train)
+            sampler = InfiniteSamplerWrapper(self.data_train)
+        elif self.hparams.balanced_sampling and self.hparams.infinite_train:
+            sampler = InfiniteBalancedBatchSampler(
+                labels, batch_size=self.hparams.batch_size
+            )
+            return DataLoader(
+                self.data_train,
+                batch_sampler=sampler,
+                num_workers=self.hparams.num_workers,
+                pin_memory=self.hparams.pin_memory,
+            )
+        elif self.hparams.balanced_sampling and not self.hparams.infinite_train:
+            sampler = BalancedBatchSampler(labels, batch_size=self.hparams.batch_size)
+
+            return DataLoader(
+                self.data_train,
+                batch_sampler=sampler,
+                num_workers=self.hparams.num_workers,
+                pin_memory=self.hparams.pin_memory,
+            )
         return DataLoader(
             self.data_train,
             batch_size=self.hparams.batch_size,
             num_workers=self.hparams.num_workers,
             pin_memory=self.hparams.pin_memory,
-            shuffle=True if sampler is None else False,
             sampler=sampler,
+            shuffle=(sampler is None),
         )
 
     def val_dataloader(self):
@@ -206,7 +247,18 @@ class MILK10kDataModule(BaseDataModule):
         )
 
     def predict_dataloader(self):
-        return self.all_dataloader()
+        if not self.hparams.pred_num_samples:
+            return self.all_dataloader()
+        else:
+            dataloader = self.all_dataloader()
+            sampler = FiniteSampler(dataloader.dataset, self.hparams.pred_num_samples)
+            return DataLoader(
+                dataloader.dataset,
+                batch_size=self.hparams.batch_size,
+                num_workers=self.hparams.num_workers,
+                pin_memory=self.hparams.pin_memory,
+                sampler=sampler,
+            )
 
     def all_dataloader(self):
         return DataLoader(
@@ -222,7 +274,7 @@ class MILK10kDataModule(BaseDataModule):
         """Export dataset using the RGB exporter."""
         from src.utils.dataset_exporter import RGBDatasetExporter
 
-        exporter = RGBDatasetExporter(self, output_dir)
+        exporter = RGBDatasetExporter(self, output_dir, rgb_dataset_cls=MILK10kDataset)
         exporter.export(**kwargs)
 
         # also copy MILK10k_Training_GroundTruth.csv and MILK10k_Training_Metadata.csv from the data_dir to output_dir
@@ -259,14 +311,14 @@ class MILK10kDataModule(BaseDataModule):
                 tags.append(label.lower())
 
         # Core metadata
-        if getattr(hparams, 'task', None):
-            task_name = getattr(hparams, 'task').name.lower()
-            if "segmentation" in task_name:
-                run_name += "seg_"
-            elif "generation" in task_name:
-                run_name += "gen_"
-            else:
-                run_name += "cls_"
+        # if getattr(hparams, 'task', None):
+        #     task_name = getattr(hparams, 'task').name.lower()
+        #     if "segmentation" in task_name:
+        #         run_name += "seg_"
+        #     elif "generation" in task_name:
+        #         run_name += "gen_"
+        #     else:
+        #         run_name += "cls_"
 
         if "train" in self.transforms_cfg:
             transforms = self.transforms_cfg["train"]
@@ -296,6 +348,7 @@ if __name__ == "__main__":
         train_val_test_split=(0.7, 0.15, 0.15),
         batch_size=8,
         data_dir="data/MILK10k",
+        # dermoscopic_only=True,
         image_size=image_size,
         transforms={
             "train": [
@@ -322,14 +375,14 @@ if __name__ == "__main__":
 
     # Export dataset example
     data_module.export_dataset(
-        output_dir="export/milk10k_melanoma_cropped_256",
+        output_dir="export/milk10k_melanoma_nevus_cropped_256_testies",
         crop_with_mask=True,
         bbox_scale=2,
         structure="original",
         image_size=image_size,
         allowed_labels=[
                         "melanoma",
-                        # "melanocytic_nevus"
+                        "melanocytic_nevus"
                         ],
         global_normalization=False,
         export_cropped_masks=True,
