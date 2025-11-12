@@ -274,7 +274,7 @@ class MILK10kDataModule(BaseDataModule, pl.LightningDataModule):
         """Export dataset using the RGB exporter."""
         from src.utils.dataset_exporter import RGBDatasetExporter
 
-        exporter = RGBDatasetExporter(self, output_dir)
+        exporter = RGBDatasetExporter(self, output_dir, rgb_dataset_cls=MILK10kDataset)
         exporter.export(**kwargs)
 
         # also copy MILK10k_Training_GroundTruth.csv and MILK10k_Training_Metadata.csv from the data_dir to output_dir
