@@ -20,9 +20,9 @@ data:
     # synthetic_data_dir: data/hsi_dermoscopy_synth_vae #data/hsi_dermoscopy_croppedv2_256_synth_ac_cyclegan
     # synthetic_data_dir: data/hsi_dermoscopy_croppedv2_256_synth_fsgan_hard
     # synthetic_data_dir: data/hsi_dermoscopy_croppedv2_256_synth_fsgan_pretrained
-    synthetic_data_dir: data/hsi_dermoscopy_croppedv2_256_synth_spade_fsgan_pretrained
-    synth_mode: mixed_train #full_train, full_val, mixed_train, None
-    synth_ratio: 1 # only used if use_synth_on is not None
+    #synthetic_data_dir: data/hsi_dermoscopy_synth_fastgan #data/hsi_dermoscopy_croppedv2_256_synth_spade_fsgan_pretrained
+    #synth_mode: null #full_train, full_val, mixed_train, None
+    #synth_ratio: 1 # only used if use_synth_on is not None
     # synthetic_data_dir: data/hsi_dermoscopy_croppedv2_256_synth_spade_fsgan # concatena os datasets
     
     transforms:
