@@ -8,8 +8,8 @@ data:
         melanoma: 0
         dysplastic_nevi: 1
       binary_classification: True
-      filter_classes: ["melanoma", "dysplastic_nevi"]
-    allowed_labels: ["melanoma", "dysplastic_nevi"]
+      filter_classes: ["melanoma"]
+    allowed_labels: ["melanoma"]
     train_val_test_split: [0.7, 0.15, 0.15]
     image_size: 256
     batch_size: 16
